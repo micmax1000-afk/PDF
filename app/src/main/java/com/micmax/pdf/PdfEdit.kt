@@ -12,7 +12,20 @@ import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.graphics.image.JPEGFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSBase
+import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSObject
+import com.tom_roush.pdfbox.cos.COSStream
+import com.tom_roush.pdfbox.cos.COSString
+import com.tom_roush.pdfbox.pdmodel.PDDocumentInformation
+import com.tom_roush.pdfbox.pdmodel.PDResources
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationLink
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageFitDestination
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDAcroForm
+import com.tom_roush.pdfbox.pdmodel.interactive.form.PDTerminalField
 import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
 import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
@@ -26,6 +39,8 @@ import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOut
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.util.Matrix
 import java.io.File
+import java.util.Collections
+import java.util.IdentityHashMap
 
 /**
  * Changes to PDFs, always written to a new file (the original stays as it is).
@@ -192,25 +207,138 @@ object PdfEdit {
         if (redact.isNotEmpty()) try { flatten(mid, out, redact.filterIsInstance<Edit.Redact>()) } finally { mid.delete() }
     }
 
-    /** The pages with black boxes become pictures (about 200 dpi) with the boxes burnt in: nothing under them is left. */
+    /**
+     * The pages with black boxes become pictures (about 200 dpi) with the boxes burnt in: nothing under them is left.
+     *
+     * The page object stays the same and only what is inside it is replaced: bookmarks, links and form fields that
+     * point to the page keep pointing to it, so the old page (with its text) is no longer written into the file.
+     * Then the annotations and form fields of those pages, the document title/author and the hidden tags are removed.
+     */
     private fun flatten(src: File, out: File, boxes: List<Edit.Redact>) {
         load(src).use { d ->
+            val pages = identitySet<COSDictionary>()
+            val annots = identitySet<COSDictionary>()
             boxes.groupBy { it.page }.forEach { (pi, list) ->
-                val old = d.getPage(pi)
-                val (dw, dh) = shownSize(old)
+                val page = d.getPage(pi)
+                val (dw, dh) = shownSize(page)
                 val px = (dw * 200f / 72f).toInt().coerceIn(600, 2400)
                 val bmp = render(src, pi, px) ?: error("Non riesco a disegnare la pagina ${pi + 1}")
                 val black = android.graphics.Paint().apply { color = android.graphics.Color.BLACK }
                 val cv = android.graphics.Canvas(bmp)
                 val bw = bmp.width.toFloat(); val bh = bmp.height.toFloat()
                 list.forEach { cv.drawRect(it.x * bw, it.y * bh, (it.x + it.w) * bw, (it.y + it.h) * bh, black) }
-                val np = PDPage(PDRectangle(dw, dh))
                 val img = JPEGFactory.createFromImage(d, bmp, 0.9f)
-                PDPageContentStream(d, np).use { it.drawImage(img, 0f, 0f, dw, dh) }
-                d.pages.insertBefore(np, old)
-                d.removePage(old)
+
+                // what was on the page: links, notes, form boxes (they are removed below)
+                runCatching { page.annotations }.getOrNull()?.forEach { annots += it.cosObject }
+                val pd = page.cosObject
+                for (k in listOf("Annots", "Thumb", "PieceInfo", "Metadata", "StructParents", "Group", "BleedBox", "TrimBox", "ArtBox", "B", "AA", "UserUnit"))
+                    pd.removeItem(COSName.getPDFName(k))
+                page.mediaBox = PDRectangle(dw, dh)
+                page.cropBox = PDRectangle(dw, dh)   // explicit: a CropBox inherited from the page tree must not crop the picture
+                page.rotation = 0
+                page.resources = PDResources()
+                // OVERWRITE replaces the old content stream: only the picture is left
+                PDPageContentStream(d, page, PDPageContentStream.AppendMode.OVERWRITE, true).use { it.drawImage(img, 0f, 0f, dw, dh) }
+                pages += pd
             }
+            removeFormFields(d, pages, annots)
+            scrubDocument(d)
             d.save(out)
+        }
+    }
+
+    private fun <T> identitySet(): MutableSet<T> = Collections.newSetFromMap(IdentityHashMap<T, Boolean>())
+
+    /** Form fields whose boxes were on the blacked-out pages: their boxes go, and the whole field (with its value) when nothing is left of it. */
+    private fun removeFormFields(d: PDDocument, pages: Set<COSDictionary>, annots: Set<COSDictionary>) {
+        val form = d.documentCatalog.acroForm ?: return
+        form.cosObject.removeItem(COSName.getPDFName("XFA"))   // the XFA copy of the form keeps the values too
+        val top = form.cosObject.getDictionaryObject(COSName.FIELDS) as? COSArray
+        val fields = form.fieldTree.toList()
+        val gone = identitySet<COSDictionary>()
+        for (f in fields) {
+            if (f !is PDTerminalField) continue
+            val widgets = f.widgets
+            val hit = widgets.filter { w ->
+                w.cosObject in annots || (w.cosObject.getDictionaryObject(COSName.P) as? COSDictionary)?.let { it in pages } == true
+            }
+            if (hit.isEmpty()) continue
+            if (hit.size == widgets.size) {
+                f.cosObject.removeItem(COSName.V); f.cosObject.removeItem(COSName.DV)
+                val siblings = f.parent?.cosObject?.getDictionaryObject(COSName.KIDS) as? COSArray ?: top
+                siblings?.removeObject(f.cosObject)
+                gone += f.cosObject
+            } else {
+                val kids = f.cosObject.getDictionaryObject(COSName.KIDS) as? COSArray
+                hit.forEach { kids?.removeObject(it.cosObject) }
+            }
+        }
+        // A parent field can hold the value for its children: clear it when every child under it is gone.
+        for (f in fields) {
+            if (f is PDTerminalField) continue
+            val children = fields.filter { it is PDTerminalField && generateSequence(it.parent) { p -> p.parent }.any { p -> p.cosObject == f.cosObject } }
+            if (children.isNotEmpty() && children.all { it.cosObject in gone }) {
+                f.cosObject.removeItem(COSName.V); f.cosObject.removeItem(COSName.DV)
+            }
+        }
+    }
+
+    /**
+     * Title, author, keywords and the hidden copies of the text (XMP, accessibility tags, scripts, attached files,
+     * bookmark titles) can repeat what was blacked out, so they go too. Bookmarks keep pointing at their page,
+     * only their names are replaced.
+     */
+    private fun scrubDocument(d: PDDocument) {
+        d.documentInformation = PDDocumentInformation()
+        val seen = identitySet<COSDictionary>()
+        fun walk(item: PDOutlineItem?, depth: Int) {
+            var next = item
+            while (next != null && depth < 12 && seen.add(next.cosObject)) {
+                val item = next
+                val page = runCatching { item.findDestinationPage(d) }.getOrNull()
+                val idx = if (page != null) d.pages.indexOf(page) else -1
+                item.title = if (idx >= 0) "Pagina ${idx + 1}" else "Capitolo"
+                walk(item.firstChild, depth + 1)
+                next = item.nextSibling
+            }
+        }
+        runCatching { walk(d.documentCatalog.documentOutline?.firstChild, 0) }   // before Names goes: named destinations still resolve
+        val cat = d.documentCatalog.cosObject
+        for (k in listOf("Metadata", "StructTreeRoot", "MarkInfo", "OpenAction", "AA", "Names", "AF"))
+            cat.removeItem(COSName.getPDFName(k))
+        d.pages.forEach { it.cosObject.removeItem(COSName.getPDFName("StructParents")) }
+    }
+
+    /** True when [secret] is written anywhere in the file: text, strings, streams (unpacked), also parts not shown. For the self-check. */
+    fun containsText(c: Context, file: File, secret: String): Boolean {
+        init(c)
+        // Raw bytes too: an object no longer reachable must not be written into the file at all.
+        if (file.length() in 1..64_000_000) {
+            val raw = String(file.readBytes(), Charsets.ISO_8859_1)
+            val utf16 = String(secret.toByteArray(Charsets.UTF_16BE), Charsets.ISO_8859_1)
+            if (raw.contains(secret) || raw.contains(utf16)) return true
+        }
+        return load(file).use { d ->
+            val seen = identitySet<COSBase>()
+            val todo = ArrayDeque<COSBase>().apply { add(d.document.trailer) }
+            var found = false
+            while (todo.isNotEmpty() && !found) {
+                val next = todo.removeLast()
+                val b: COSBase = (if (next is COSObject) next.`object` else next) ?: continue
+                if (!seen.add(b)) continue
+                when (b) {
+                    is COSString -> found = b.string.contains(secret)
+                    is COSStream -> {
+                        found = runCatching { b.createInputStream().use { String(it.readBytes(), Charsets.ISO_8859_1).contains(secret) } }.getOrDefault(false)
+                        todo.addAll(b.values)
+                    }
+                    is COSDictionary -> todo.addAll(b.values)
+                    is COSArray -> b.forEach { todo.add(it) }
+                    else -> {}
+                }
+            }
+            found
         }
     }
 
@@ -344,7 +472,7 @@ object PdfEdit {
         init(c)
         load(src).use { d ->
             val pol = StandardProtectionPolicy(password, password, AccessPermission())
-            pol.encryptionKeyLength = 128
+            pol.encryptionKeyLength = 256   // AES-256 (con 256 PDFBox usa sempre AES)
             d.protect(pol)
             d.save(out)
         }
@@ -501,6 +629,44 @@ object PdfEdit {
         val deco = File(dir, "prova-modifica-decorata.pdf")
         rebuild(c, listOf(PageOp.FromPdf(src, 0), PageOp.Blank(), PageOp.FromPdf(src, 1)), deco, Decor(numbers = true, watermark = "COPIA è ✓"))
         val decora = pageCount(deco) == 3 && checkStrict(deco) == OK
-        "PDFEDIT_OK pagine=${pageCount(b)} render=${render(b, 0, 300) != null} password=${locked == PASSWORD} sblocco=$unlocked compressa=${pageCount(cmp)} oscura=$oscura decora=$decora"
+        val sicura = redactLeavesNothing(c, dir)
+        "PDFEDIT_OK pagine=${pageCount(b)} render=${render(b, 0, 300) != null} password=${locked == PASSWORD} sblocco=$unlocked compressa=${pageCount(cmp)} oscura=$oscura decora=$decora sicura=$sicura"
     }.getOrElse { "PDFEDIT_ERR ${it.javaClass.simpleName}: ${it.message}" }
+
+    /**
+     * Self-check for «Oscura»: a word on page 2 that is also in the document title, the bookmark title and a form field on page 2, with a bookmark
+     * and a link pointing to page 2. After blacking out page 2 the word must be nowhere in the file.
+     */
+    private fun redactLeavesNothing(c: Context, dir: File): Boolean {
+        val secret = "SEGRETO4821"
+        val src = File(dir, "prova-segreto.pdf")
+        PDDocument().use { d ->
+            val p1 = PDPage(PDRectangle.A4); val p2 = PDPage(PDRectangle.A4)
+            d.addPage(p1); d.addPage(p2)
+            PDPageContentStream(d, p2).use { it.beginText(); it.setFont(PDType1Font.HELVETICA, 14f); it.newLineAtOffset(60f, 760f); it.showText(secret); it.endText() }
+            d.documentInformation.title = secret
+            d.documentCatalog.documentOutline = PDDocumentOutline().apply {
+                addLast(PDOutlineItem().apply { title = secret; destination = PDPageFitDestination().apply { page = p2 } })
+            }
+            p1.annotations = listOf(PDAnnotationLink().apply { rectangle = PDRectangle(50f, 50f, 100f, 20f); destination = PDPageFitDestination().apply { page = p2 } })
+            val form = PDAcroForm(d).apply {
+                defaultResources = PDResources().apply { put(COSName.getPDFName("Helv"), PDType1Font.HELVETICA) }
+                defaultAppearance = "/Helv 10 Tf 0 g"
+            }
+            d.documentCatalog.acroForm = form
+            val tf = PDTextField(form).apply { partialName = "nome" }
+            tf.widgets[0].apply { rectangle = PDRectangle(60f, 700f, 200f, 20f); page = p2 }
+            p2.annotations = listOf(tf.widgets[0])
+            form.fields.add(tf)
+            tf.value = secret
+            // a small CropBox on the page tree: the blacked-out page must keep its own, full-size one
+            p2.cropBox = PDRectangle.A4
+            d.pages.cosObject.setItem(COSName.getPDFName("CropBox"), PDRectangle(0f, 0f, 300f, 400f).cosArray)
+            d.save(src)
+        }
+        val out = File(dir, "prova-segreto-oscurata.pdf")
+        apply(c, src, out, listOf(Edit.Redact(1, 0.05f, 0.05f, 0.9f, 0.1f)))
+        val cropOk = load(out).use { kotlin.math.abs(it.getPage(1).cropBox.width - PDRectangle.A4.width) < 1f }
+        return containsText(c, src, secret) && !containsText(c, out, secret) && pageCount(out) == 2 && checkStrict(out) == OK && cropOk
+    }
 }

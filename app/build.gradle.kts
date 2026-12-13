@@ -13,7 +13,7 @@ android {
         targetSdk = 34
         // Su GitHub il numero di build cresce a ogni compilazione (1000 + numero dell'esecuzione)
         versionCode = System.getenv("PDF_VERSION_CODE")?.toIntOrNull() ?: 1
-        versionName = "1.2.0"
+        versionName = "1.3.0"
         resourceConfigurations += listOf("it", "en")
     }
 
@@ -32,17 +32,22 @@ android {
     val fixedSigning = signingConfigs.findByName("fixed")
 
     buildTypes {
+        // La versione da installare: non «debuggabile» (con adb nessuno può leggere i file dell'app), ridotta da R8.
+        // Senza i secret si firma con la chiave di prova, ma resta comunque una versione normale.
         release {
-            if (fixedSigning != null) signingConfig = fixedSigning
-            isMinifyEnabled = false
-        }
-        debug {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (fixedSigning != null) signingConfig = fixedSigning
+            signingConfig = fixedSigning ?: signingConfigs.getByName("debug")
+        }
+        // Solo per le prove sul telefono virtuale. Volutamente NON firmata con la chiave fissa:
+        // così non si può installare sopra la versione vera e leggerne i dati.
+        debug {
+            isMinifyEnabled = false
         }
     }
+
+    buildFeatures { buildConfig = true }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
