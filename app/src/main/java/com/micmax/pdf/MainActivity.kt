@@ -486,39 +486,61 @@ class MainActivity : AppCompatActivity() {
             override fun onScrollStateChanged(r: androidx.recyclerview.widget.RecyclerView, st: Int) { if (st == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE) Store.setLastPage(this@MainActivity, doc, cur()) }
         })
         fun go(p: Int) { rv.goToPage(p); rv.post { updateCounter() } }
-        counter.setOnClickListener {
+        fun askPage() {
             val et = EditText(this).apply { hint = "1 – ${pr.count}"; inputType = InputType.TYPE_CLASS_NUMBER; setPadding(dp(20), dp(14), dp(20), dp(14)) }
             MaterialAlertDialogBuilder(this).setTitle("Vai alla pagina").setView(et).setPositiveButton("Vai") { _, _ ->
                 val n = et.text.toString().toIntOrNull()
                 if (n == null || n < 1 || n > pr.count) toast("Scrivi un numero da 1 a ${pr.count}") else go(n - 1)
             }.setNegativeButton("Annulla", null).show()
         }
+        counter.setOnClickListener { askPage() }
+        counter.asButton()
         val reader = ReadAloud(this, file, pr.count) { p -> go(p) }
-        root.addView(chipBar(listOf(
-            "🔍 Cerca" to { searchInDoc(doc) { go(it) } },
-            "✂ Seleziona testo" to { openSelect(doc, cur()) },
-            "📖 Indice" to { showIndex(doc) { go(it) } },
-            "🔖 Segnalibro" to { val on = Store.toggleMark(this, doc, cur()); updateCounter(); toast(if (on) "🔖 Segnalibro sulla pagina ${cur() + 1}" else "Segnalibro tolto") },
-            "🔊 Leggi" to { if (reader.active) { reader.stop(); toast("Lettura fermata") } else { toast("Leggo da pagina ${cur() + 1} · tocca di nuovo «🔊 Leggi» per fermare"); reader.start(cur()) } },
-            "🌙 Notte" to { adapter.night = !adapter.night; prefs().edit().putBoolean("night", adapter.night).apply(); applyNight(); adapter.notifyDataSetChanged() },
-            "✍️ Firma" to { openEditor(doc, "sign", cur()) },
-            "🖍 Evidenzia" to { openEditor(doc, "highlight", cur()) },
-            "🔤 Testo" to { openEditor(doc, "text", cur()) },
-            "📌 Nota" to { openEditor(doc, "note", cur()) },
-            "⬛ Oscura" to { openEditor(doc, "redact", cur()) },
-            "📝 Compila" to { openFillForm(doc) },
-            "📑 Pagine" to { openPages(doc, false) },
-            "✂️ Dividi" to { openPages(doc, true) },
-            "🗜 Comprimi" to { compressDoc(doc) },
-            "🔒 Password" to { protectDoc(doc) },
-            "🖨 Stampa" to { printPdf(doc) },
-            "🖼 In foto" to { shareAsImages(doc, cur()) },
-            "📋 Copia testo" to { copyText(doc) },
-            "📤 Condividi" to { sharePdf(doc) },
-            "✨ Con l'AI" to { aiHelp(doc) },
-            "💾 Salva nei file" to { saveAs(doc) }
-        )))
+        fun marked() = cur() in Store.marks(this, doc)
+        // Le 22 funzioni in 4 gruppi: la barra resta corta, ogni gruppo apre l'elenco con una riga di spiegazione per voce.
+        val groups = listOf(
+            ActionGroup("📖", "Leggi", "cerca, vai alla pagina, indice, segnalibro, seleziona testo, leggi ad alta voce, lettura notturna", listOf(
+                Action("🔍", "Cerca nel PDF", "Trova una parola e vai alla sua pagina") { searchInDoc(doc) { go(it) } },
+                Action("🔢", "Vai alla pagina", "Scrivi il numero della pagina") { askPage() },
+                Action("📑", "Indice", "Capitoli del PDF e i tuoi segnalibri") { showIndex(doc) { go(it) } },
+                Action("🔖", { if (marked()) "Togli il segnalibro" else "Metti un segnalibro" }, "Per ritrovare questa pagina", { "Pagina ${cur() + 1}" }) {
+                    val on = Store.toggleMark(this, doc, cur()); updateCounter(); toast(if (on) "🔖 Segnalibro sulla pagina ${cur() + 1}" else "Segnalibro tolto")
+                },
+                Action("✂", "Seleziona testo", "Anche tenendo premuto sulla pagina") { openSelect(doc, cur()) },
+                Action("🔊", { if (reader.active) "Ferma la lettura" else "Leggi ad alta voce" }, "Con la voce del telefono, senza internet", { if (reader.active) "In corso" else null }) {
+                    if (reader.active) { reader.stop(); toast("Lettura fermata") }
+                    else { toast("Leggo da pagina ${cur() + 1} · per fermare: «Leggi» › «Ferma la lettura»"); reader.start(cur()) }
+                },
+                Action("🌙", "Lettura notturna", "Pagine scure, più riposanti al buio", { if (adapter.night) "Attiva" else "Spenta" }) {
+                    adapter.night = !adapter.night; prefs().edit().putBoolean("night", adapter.night).apply(); applyNight(); adapter.notifyDataSetChanged()
+                    toast(if (adapter.night) "🌙 Lettura notturna attiva" else "Lettura notturna spenta")
+                }
+            )),
+            ActionGroup("✍️", "Scrivi", "firma, evidenzia, testo, nota, oscura, compila il modulo", listOf(
+                Action("✍️", "Firma o sigla", "Col dito, sulla pagina") { openEditor(doc, "sign", cur()) },
+                Action("🖍", "Evidenzia", "Colore sopra le righe che contano") { openEditor(doc, "highlight", cur()) },
+                Action("🔤", "Scrivi sul foglio", "Testo, data, ✓ ✗ e i miei dati") { openEditor(doc, "text", cur()) },
+                Action("📌", "Nota", "Un foglietto sulla pagina") { openEditor(doc, "note", cur()) },
+                Action("⬛", "Oscura", "Copre per davvero: sotto non resta niente") { openEditor(doc, "redact", cur()) },
+                Action("📝", "Compila il modulo", "Per i PDF con campi da riempire") { openFillForm(doc) }
+            )),
+            ActionGroup("📄", "Pagine", "riordina e modifica le pagine, dividi, comprimi, password", listOf(
+                Action("📄", "Modifica le pagine", "Riordina, gira, togli, aggiungi, numeri, filigrana") { openPages(doc, false) },
+                Action("✂️", "Dividi", "Tieni solo alcune pagine") { openPages(doc, true) },
+                Action("🗜", "Comprimi", "Più leggero, per email o WhatsApp") { compressDoc(doc) },
+                Action("🔒", "Proteggi con password", "Crea una copia che si apre solo con la password") { protectDoc(doc) }
+            )),
+            ActionGroup("📤", "Condividi", "condividi, salva nei file, stampa, manda come foto, copia il testo, con l'AI", listOf(
+                Action("📤", "Condividi il PDF", "WhatsApp, email e le altre app") { sharePdf(doc) },
+                Action("💾", "Salva nei file", "Una copia dove vuoi tu") { saveAs(doc) },
+                Action("🖨", "Stampa", "Stampanti di casa o Wi-Fi") { printPdf(doc) },
+                Action("🖼", "Manda come foto", "Le pagine in JPG") { shareAsImages(doc, cur()) },
+                Action("📋", "Copia il testo", "Tutto il testo del PDF") { copyText(doc) },
+                Action("✨", "Con l'AI", "Manda il PDF a Web Launcher") { aiHelp(doc) }
+            ))
+        )
         root.addView(rv, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(actionBar(groups))   // in basso, a portata di pollice
         push(root, { Store.setLastPage(this, doc, cur()); reader.shutdown(); pr.close() })
         rv.post {
             updateCounter()
@@ -533,7 +555,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 val entries = Store.marks(this, doc).map { "🔖 Pagina ${it + 1}" to it } + chapters.map { (t, p) -> "$t · pag. ${p + 1}" to p }
                 if (entries.isEmpty()) {
-                    MaterialAlertDialogBuilder(this).setTitle("📖 Indice").setMessage("Questo PDF non ha un indice dei capitoli. Puoi mettere i tuoi segnalibri con «🔖 Segnalibro» sulla pagina che vuoi ritrovare.").setPositiveButton("Ok", null).show()
+                    MaterialAlertDialogBuilder(this).setTitle("📖 Indice").setMessage("Questo PDF non ha un indice dei capitoli. Puoi mettere i tuoi segnalibri da «Leggi» › «Metti un segnalibro» sulla pagina che vuoi ritrovare.").setPositiveButton("Ok", null).show()
                     return@runOnUiThread
                 }
                 MaterialAlertDialogBuilder(this).setTitle("📖 Indice e segnalibri").setItems(entries.map { it.first }.toTypedArray()) { _, w -> go(entries[w].second) }.setNegativeButton("Chiudi", null).show()
@@ -577,7 +599,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun protectDoc(doc: Store.Doc) {
         val et = EditText(this).apply { hint = "Scegli una password"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD; setPadding(dp(20), dp(14), dp(20), dp(14)) }
-        MaterialAlertDialogBuilder(this).setTitle("🔒 Proteggi con password").setMessage("Crea una copia che si apre solo con la password. Se la dimentichi non c'è modo di recuperarla.").setView(et)
+        MaterialAlertDialogBuilder(this).setTitle("🔒 Proteggi con password").setMessage("Crea una copia che si apre solo con la password (AES-256). Una password lunga è molto più sicura. Se la dimentichi non c'è modo di recuperarla.").setView(et)
             .setPositiveButton("Proteggi") { _, _ ->
                 val pw = et.text.toString()
                 if (pw.length < 4) { toast("Almeno 4 caratteri"); return@setPositiveButton }
@@ -620,6 +642,8 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) { i.action = null; importUri(uri) { openViewer(it) }; return }
         val action = i.getStringExtra("action") ?: return
         i.removeExtra("action")
+        // Le prove automatiche esistono solo nella versione di prova: nella versione vera nessuna app può avviarle.
+        if (!BuildConfig.DEBUG) return
         if (action == "selftest") { io.execute { android.util.Log.i("PDF_SELFTEST", PdfEdit.selfTest(this, cacheDir)) }; return }
         io.execute {
             val f = Selftest.samplePdf(this)

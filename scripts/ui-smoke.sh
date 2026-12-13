@@ -27,7 +27,7 @@ for i in $(seq 1 30); do sleep 2; adb logcat -d -s PDF_SELFTEST:* | grep -q 'PDF
 PE=$(adb logcat -d -s PDF_SELFTEST:* | grep -o 'PDFEDIT_.*' | tail -1)
 echo "Motore PDF: $PE"
 case "$PE" in
-  PDFEDIT_OK*password=true*sblocco=true*compressa=2*oscura=true*decora=true*) ;;
+  PDFEDIT_OK*password=true*sblocco=true*compressa=2*oscura=true*decora=true*sicura=true*) ;;
   *) echo "::error::Il motore dei PDF non funziona ($PE)"; adb logcat -d -s AndroidRuntime:E | tail -30; exit 1;;
 esac
 
