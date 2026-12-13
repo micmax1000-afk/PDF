@@ -661,7 +661,7 @@ object PdfEdit {
             tf.value = secret
             // a small CropBox on the page tree: the blacked-out page must keep its own, full-size one
             p2.cropBox = PDRectangle.A4
-            d.pages.cosObject.setItem(COSName.getPDFName("CropBox"), PDRectangle(0f, 0f, 300f, 400f).toCOSArray())
+            d.pages.cosObject.setItem(COSName.getPDFName("CropBox"), PDRectangle(0f, 0f, 300f, 400f).cosArray)
             d.save(src)
         }
         val out = File(dir, "prova-segreto-oscurata.pdf")
