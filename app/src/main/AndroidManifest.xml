@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- niente permessi: i file si scelgono con il selettore di Android e la foto si scatta con l'app Fotocamera -->
+    <!-- i file si scelgono con il selettore di Android e la foto si scatta con l'app Fotocamera:
+         internet serve solo al controllo aggiornamenti su GitHub, gli altri due permessi ad avvisare e installare la nuova versione -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- niente backup su Google Drive: i PDF, la firma e i tuoi dati restano sul telefono -->
     <application
         android:allowBackup="false"

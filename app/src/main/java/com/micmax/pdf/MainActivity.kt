@@ -165,12 +165,14 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this).setTitle("⚙ Impostazioni").setItems(arrayOf(
             "🎨 Tema (chiaro, scuro, come il telefono)",
             "👤 I miei dati (per i moduli)",
-            if (lock) "🔒 Blocco con impronta o PIN: attivo (tocca per toglierlo)" else "🔓 Blocco con impronta o PIN: spento (tocca per attivarlo)"
+            if (lock) "🔒 Blocco con impronta o PIN: attivo (tocca per toglierlo)" else "🔓 Blocco con impronta o PIN: spento (tocca per attivarlo)",
+            "⬆️ Controlla aggiornamenti (versione ${Updater.installedName(this)}, build ${Updater.installedCode(this)})"
         )) { _, w ->
             when (w) {
                 0 -> themeDialog()
                 1 -> openMyData()
                 2 -> if (lock) authenticate("Togli il blocco") { setLock(false); toast("Blocco tolto") } else enableLock()
+                3 -> updatesDialog()
             }
         }.show()
     }
@@ -231,6 +233,8 @@ class MainActivity : AppCompatActivity() {
         setContentView(FrameLayout(this).apply { addView(host, FrameLayout.LayoutParams(-1, -1)); addView(lockView, FrameLayout.LayoutParams(-1, -1)) })
         if (savedInstanceState == null) io.execute { cleanCache() }
         push(buildHome())
+        Updater.schedule(this)   // controllo periodico (12 ore) delle nuove versioni, se l'avviso è acceso
+        showNewsAfterUpdate()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() { if (stack.size > 1) pop() else finish() }
         })
@@ -634,6 +638,9 @@ class MainActivity : AppCompatActivity() {
     // ---------- da altre app e prove automatiche ----------
     private fun handleIntent(i: Intent?) {
         i ?: return
+        if (i.getBooleanExtra(Updater.EXTRA_UPDATE, false)) {   // tocco sulla notifica di aggiornamento
+            i.removeExtra(Updater.EXTRA_UPDATE); checkForUpdate(manual = true); return
+        }
         val uri: Uri? = when (i.action) {
             Intent.ACTION_VIEW -> i.data
             Intent.ACTION_SEND -> @Suppress("DEPRECATION") i.getParcelableExtra(Intent.EXTRA_STREAM)
