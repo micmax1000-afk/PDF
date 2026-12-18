@@ -27,6 +27,7 @@ App Android per lavorare sui PDF senza internet e senza AI: tutto resta sul tele
 - Ogni modifica crea un **nuovo PDF**: l'originale non viene toccato; i PDF dell'elenco non vengono mai cancellati da soli
 - **⭐ Preferiti**, ordina per data, nome o dimensione, cerca per nome
 - **⚙ Impostazioni**: tema chiaro, scuro o come il telefono; i miei dati; **blocco con impronta o PIN** del telefono
+- ⬆️ **Aggiornamenti dall'app**: dalle impostazioni controlli se c'è una versione nuova su GitHub e la installi senza passare dal browser; con «Avvisami delle nuove versioni» l'app controlla ogni 12 ore e ti avvisa (è l'unico uso di internet: i PDF restano sul telefono)
 - «Apri con» e «Condividi» da altre app; «Con l'AI» manda il PDF a Web Launcher
 
 **Nel lettore** le funzioni stanno in quattro pulsanti in basso: **📖 Leggi**, **✍️ Scrivi**, **📄 Pagine**, **📤 Condividi**; ognuno apre l'elenco delle sue voci, con una riga che spiega a cosa servono.
